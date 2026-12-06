@@ -1,0 +1,19 @@
+// Vorlage: als m3dash_epd_t5_cfg.h in denselben Ordner kopieren und ausfüllen.
+// m3dash_epd_t5_cfg.h steht in .gitignore und landet nicht auf GitHub.
+#pragma once
+
+// Adresse aus der Vorschau-Seite des E-Paper-Dashboards in m3dash (als Admin angemeldet), mit .bin am Ende.
+// Die Adresse fürs Antippen (/epaper/KURZNAME/touch?token=...) bildet der Sketch daraus selbst.
+const char* BILD_URL = "http://SERVER:PORT/epaper/KURZNAME.bin?token=DEIN-TOKEN";
+
+// Optional: alles darunter darf fehlen, dann gelten die Standardwerte in Klammern
+#define INTERVALL_SEKUNDEN 60          // Bild alle x Sekunden prüfen, unverändert = kein Neuzeichnen (60)
+// #define NACHHOLEN_SEKUNDEN 5        // nach dem Antippen nach x Sekunden nochmals holen (5)
+// #define MQTT_AKTIV 0                // ohne MQTT, dann braucht es cy_mqtt3_cfg.h nicht (1)
+// #define SENSOR_SEKUNDEN 300         // Akku/WLAN alle x Sekunden per MQTT melden (300)
+// #define MQTT_TOPIC   "display/wz"   // Basis-Topic übersteuern (Standard: Client-ID "m3dash_epd_t5-<Chip-ID>")
+// #define MQTT_PORT      1883         // (1883)
+// #define TOUCH_SPIEGELN_X true       // Antippen trifft links/rechts vertauscht (false)
+// #define TOUCH_SPIEGELN_Y false      // Antippen trifft oben/unten vertauscht (true)
+// #define NTP_SERVER   "pool.ntp.org"               // Zeitserver für "Time" im JSON
+// #define ZEITZONE     "CET-1CEST,M3.5.0,M10.5.0/3" // POSIX-Zeitzone (Europe/Vienna)
