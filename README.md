@@ -13,7 +13,7 @@ So funktioniert es:
 - Antippen: Der Sketch schickt nur die Stelle (`x`, `y`) an `/epaper/<kurzname>/touch?token=…`. m3dash sucht dort
   die Taste bzw. den Schalter (Elemente `button` und `switch` im Block `"epaper"`) und sendet den Befehl per MQTT,
   genau wie ein Schalter im Browser. Die Tasten legt man also nur im Dashboard fest, nicht im Sketch.
-- Rückmeldung: Die getroffene Taste wird sofort invertiert. Nach `redraw_ms` (vom Server, Standard 1,5 s) holt der
+- Rückmeldung: Die getroffene Taste wird sofort schwarz. Nach `redraw_ms` (vom Server, Standard 1,5 s) holt der
   Sketch das Bild neu, und nach `NACHHOLEN_SEKUNDEN` noch einmal, falls die Rückmeldung per MQTT länger braucht.
 - MQTT (abschaltbar): `<topic>/status` (`online`, bei Abbruch `offline` per Last Will, retained) und alle
   `SENSOR_SEKUNDEN` ein JSON wie bei Tasmota an `<topic>/tele/SENSOR`:
@@ -54,5 +54,10 @@ Siehe Schritt-für-Schritt-Anleitung im PR bzw. kurz:
 
 Der Ordner muss beim Öffnen in der Arduino-IDE `m3dash_epd_t5` heißen (wie die `.ino`-Datei), das passt beim
 Klonen dieses Repositorys automatisch.
+
+Geisterbilder und Einbrennen: Vor jedem neuen Bild läuft das Display `LOESCH_ZYKLEN`-mal schwarz/weiß
+(Standard 6). Sind Reste alter Bilder eingebrannt, einmal mit `#define DISPLAY_AUFFRISCHEN 1` hochladen: beim Start
+läuft dann etwa 40 Sekunden lang das Ausputzen aus dem LilyGO-Beispiel „screen_repair“. Danach die Zeile wieder
+auskommentieren und neu hochladen. Hilft das nicht genug, kann man es mehrmals wiederholen.
 
 Die T5 E-Paper **S3 Pro** (andere Platine und anderer Treiber) wird von diesem Sketch nicht unterstützt.

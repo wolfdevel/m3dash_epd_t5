@@ -6,7 +6,7 @@
   - Antippen: Der Sketch schickt nur die Stelle (x, y) an /epaper/<kurzname>/touch. m3dash sucht die Taste bzw.
     den Schalter dort und sendet den Befehl per MQTT, wie ein Schalter im Browser. Welche Tasten es gibt,
     steht nur im Dashboard (Elemente "button" und "switch"), der Sketch muss nichts davon wissen.
-    Als Rückmeldung wird die getroffene Taste sofort invertiert, kurz danach holt er das neue Bild.
+    Als Rückmeldung wird die getroffene Taste sofort schwarz, kurz danach baut er das Bild neu auf.
   - MQTT (optional, MQTT_AKTIV): <topic>/status "online"/"offline" (Last Will) und alle SENSOR_SEKUNDEN ein
     JSON wie bei Tasmota an <topic>/tele/SENSOR mit Akkuspannung und WLAN-Signal:
       {"Time":"2026-12-06T21:40:00","Battery":{"Voltage":4.08},"Wifi":{"RSSI":-61}}
@@ -71,6 +71,12 @@
 #ifndef NTP_SERVER
 #define NTP_SERVER "pool.ntp.org"
 #endif
+#ifndef LOESCH_ZYKLEN
+#define LOESCH_ZYKLEN 6              // Schwarz/Weiß-Durchgänge vor jedem neuen Bild (mehr = weniger Geisterbild)
+#endif
+#ifndef DISPLAY_AUFFRISCHEN
+#define DISPLAY_AUFFRISCHEN 0        // 1 = beim Start ca. 40 s lang einbrennte Reste ausputzen (wie LilyGO "screen_repair")
+#endif
 #ifndef TOUCH_SPIEGELN_X
 #define TOUCH_SPIEGELN_X false        // falls Antippen links/rechts vertauscht trifft: true
 #endif
@@ -91,7 +97,7 @@ const size_t PUFFER_BYTES = BREITE / 2 * HOEHE;        // 259.200 Byte, 4 Bit je
 
 uint8_t* bild = nullptr;        // zuletzt geholtes Bild (1 Bit), im PSRAM
 uint8_t* puffer = nullptr;      // Graustufen-Puffer für den Treiber, im PSRAM
-uint8_t* ausschnitt = nullptr;  // Teilbild für die Rückmeldung beim Antippen
+uint8_t* markierung = nullptr;  // ganzes Bild weiß, nur die angetippte Taste schwarz (Rückmeldung)
 
 TouchDrvGT911 touch;            // neuere Panels: GT911 (0x14 oder 0x5D)
 TouchClass touchL58;            // ältere Panels zum T5 V2.3: L58 (0x5A)
@@ -223,34 +229,40 @@ void bildInPuffer() {
 
 void allesZeichnen() {
   epd_poweron();
-  epd_clear();                                   // E-Paper zeichnet nur dunkler: erst weiß machen
+  // E-Paper zeichnet nur dunkler: erst mehrmals schwarz/weiß, das nimmt auch Geisterbilder heraus
+  epd_clear_area_cycles(epd_full_screen(), LOESCH_ZYKLEN, 50);
   epd_draw_grayscale_image(epd_full_screen(), puffer);
   epd_poweroff();
 }
 
-// Rechteck auf gerade Koordinaten erweitern (zwei Pixel je Byte) und aufs Display begrenzen
-Rect_t gerade(int x, int y, int w, int h) {
-  int x1 = max(0, x) & ~1, y1 = max(0, y);
-  int x2 = min(BREITE, x + w), y2 = min(HOEHE, y + h);
-  if (x2 & 1) x2++;
-  x2 = min(BREITE, x2);
-  Rect_t r = {.x = x1, .y = y1, .width = max(0, x2 - x1), .height = max(0, y2 - y1)};
-  return r;
-}
-
-// Einen Bereich aus dem Puffer neu zeichnen, auf Wunsch invertiert (Rückmeldung beim Antippen)
-void bereichZeichnen(Rect_t r, bool invertiert) {
-  if (r.width <= 0 || r.height <= 0) return;
-  int zb = r.width / 2;
-  for (int y = 0; y < r.height; y++) {
-    const uint8_t* q = puffer + (r.y + y) * (BREITE / 2) + r.x / 2;
-    uint8_t* z = ausschnitt + y * zb;
-    for (int i = 0; i < zb; i++) z[i] = invertiert ? (uint8_t)~q[i] : q[i];
+// Rückmeldung beim Antippen: die Taste schwarz machen. Teil-Aktualisierungen (epd_clear_area) hinterlassen auf
+// dem ED047 Flecken in den Spalten darüber, daher wird das ganze Bild geschickt: überall weiß (= keine
+// Änderung, das Panel zeichnet nur dunkler), nur in der Taste schwarz. Danach kommt ohnehin ein voller Neuaufbau.
+void tasteMarkieren(int x, int y, int w, int h) {
+  int x1 = max(0, x), y1 = max(0, y), x2 = min(BREITE, x + w), y2 = min(HOEHE, y + h);
+  if (x2 <= x1 || y2 <= y1) return;
+  memset(markierung, 0xFF, PUFFER_BYTES);
+  for (int yy = y1; yy < y2; yy++) {
+    uint8_t* z = markierung + yy * (BREITE / 2);
+    for (int xx = x1; xx < x2; xx++) z[xx / 2] &= (xx & 1) ? 0x0F : 0xF0;  // Pixel auf 0 = schwarz
   }
   epd_poweron();
-  epd_clear_area(r);
-  epd_draw_grayscale_image(r, ausschnitt);
+  epd_draw_grayscale_image(epd_full_screen(), markierung);
   epd_poweroff();
+}
+
+void displayAuffrischen() {
+  // wie das LilyGO-Beispiel "screen_repair": lange schwarz, lange weiß
+  meldung("Display auffrischen (ca. 40 s) ...");
+  Rect_t alles = epd_full_screen();
+  epd_poweron();
+  epd_clear();
+  for (int i = 0; i < 20; i++) { epd_push_pixels(alles, 50, 0); delay(500); }
+  epd_clear();
+  for (int i = 0; i < 40; i++) { epd_push_pixels(alles, 50, 1); delay(500); }
+  epd_clear();
+  epd_poweroff();
+  displayGeloescht = false;
 }
 
 // --- Bild vom m3dash -----------------------------------------------------------------------
@@ -365,13 +377,12 @@ void angetippt(int x, int y) {
   int warten = 1500;
   int p = antwort.indexOf("\"redraw_ms\":");
   if (p >= 0) warten = antwort.substring(p + 12).toInt();
-  Rect_t r = gerade(bx, by, bw, bh);
-  if (bw > 0 && bh > 0) bereichZeichnen(r, true);           // sofort sichtbar: Taste invertiert
+  if (bw > 0 && bh > 0) tasteMarkieren(bx, by, bw, bh);     // sofort sichtbar: Taste schwarz
 
   // Rückmeldung abwarten (Schalter melden ihren neuen Zustand per MQTT), dann Bild neu holen
   unsigned long bis = millis() + warten;
   while ((long)(bis - millis()) > 0) { mqttSchleife(); delay(20); }
-  if (!bildHolen() && bw > 0 && bh > 0) bereichZeichnen(r, false);   // Bild gleich: Taste zurücksetzen
+  if (!bildHolen()) allesZeichnen();   // Bild unverändert (z.B. Rollo-Taste): altes Bild ohne Markierung zeigen
   letztesBild = millis();
   nachholenUm = millis() + NACHHOLEN_SEKUNDEN * 1000UL;   // falls die Rückmeldung länger dauert
   if (nachholenUm == 0) nachholenUm = 1;
@@ -421,12 +432,13 @@ void setup() {
 
   bild = (uint8_t*)ps_malloc(BILD_BYTES);
   puffer = (uint8_t*)ps_malloc(PUFFER_BYTES);
-  ausschnitt = (uint8_t*)ps_malloc(PUFFER_BYTES);
-  if (!bild || !puffer || !ausschnitt) {
+  markierung = (uint8_t*)ps_malloc(PUFFER_BYTES);
+  if (!bild || !puffer || !markierung) {
     while (true) { Serial.println("PSRAM fehlt: Werkzeuge -> PSRAM einschalten"); delay(2000); }
   }
   memset(puffer, 0xFF, PUFFER_BYTES);
   epd_init();
+  if (DISPLAY_AUFFRISCHEN) displayAuffrischen();
 
   uint64_t mac = ESP.getEfuseMac();   // wie die Chip-ID beim ESP8266: die letzten 3 Byte der MAC-Adresse
   char id[8];

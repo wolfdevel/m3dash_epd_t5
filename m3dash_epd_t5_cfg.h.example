@@ -13,6 +13,8 @@ const char* BILD_URL = "http://SERVER:PORT/epaper/KURZNAME.bin?token=DEIN-TOKEN"
 // #define SENSOR_SEKUNDEN 300         // Akku/WLAN alle x Sekunden per MQTT melden (300)
 // #define MQTT_TOPIC   "display/wz"   // Basis-Topic übersteuern (Standard: Client-ID "m3dash_epd_t5-<Chip-ID>")
 // #define MQTT_PORT      1883         // (1883)
+// #define LOESCH_ZYKLEN 6            // Schwarz/Weiß-Durchgänge vor jedem neuen Bild, mehr = weniger Geisterbild (6)
+// #define DISPLAY_AUFFRISCHEN 1      // beim Start ca. 40 s eingebrannte Reste ausputzen, danach wieder auskommentieren (0)
 // #define TOUCH_SPIEGELN_X true       // Antippen trifft links/rechts vertauscht (false)
 // #define TOUCH_SPIEGELN_Y false      // Antippen trifft oben/unten vertauscht (true)
 // #define NTP_SERVER   "pool.ntp.org"               // Zeitserver für "Time" im JSON
