@@ -1,5 +1,5 @@
 /*
-  m3dash Touch-Client für das LilyGO T5 4,7" E-Paper (960x540, ESP32-S3 oder ESP32) mit Touch (GT911).
+  m3dash Touch-Client für das LilyGO T5 4,7" E-Paper (960x540, ESP32-S3 oder ESP32) mit Touch (GT911 oder L58).
 
   - Holt /epaper/<kurzname>.bin vom m3dash (1 Bit je Pixel, 64.800 Byte) und zeigt es an. Hat sich das Bild
     nicht geändert (ETag gleich), antwortet m3dash mit 304 und das Display bleibt, wie es ist.
@@ -19,7 +19,8 @@
     Bibliotheken: "LilyGo EPD47" (mit "Install all": SensorLib, Button2, ArduinoJson), "PubSubClient"
     T5 4,7" S3: Board "ESP32S3 Dev Module", PSRAM "OPI PSRAM", Flash Size "16MB", USB CDC On Boot "Enabled",
                 Partition Scheme "16M Flash (3MB APP/9.9MB FATFS)"
-    T5 4,7" (ESP32, V2.3): Board "ESP32 Wrover Module", PSRAM "Enabled"
+    T5 4,7" (ESP32, V2.3): Board "ESP32 Wrover Module", PSRAM "Enabled", Partition Scheme "Huge APP"
+  Touch: GT911 (neuere Panels) und L58 (ältere Panels zum V2.3) werden automatisch erkannt.
 
   Eigene Dateien (nicht im Repository, siehe .gitignore):
     cy_wifi_cfg.h          wifi_ssid, wifi_pass
@@ -39,6 +40,7 @@
 #include "firasans.h"
 #include "utilities.h"
 #include <TouchDrvGT911.hpp>
+#include "touch.h"              // älteres Touch-Panel mit Chip L58 (in LilyGo-EPD47 enthalten)
 #include "cy_wifi_cfg.h"
 
 #if __has_include("m3dash_epd_t5_cfg.h")
@@ -91,10 +93,11 @@ uint8_t* bild = nullptr;        // zuletzt geholtes Bild (1 Bit), im PSRAM
 uint8_t* puffer = nullptr;      // Graustufen-Puffer für den Treiber, im PSRAM
 uint8_t* ausschnitt = nullptr;  // Teilbild für die Rückmeldung beim Antippen
 
-TouchDrvGT911 touch;
-bool touchOk = false;
+TouchDrvGT911 touch;            // neuere Panels: GT911 (0x14 oder 0x5D)
+TouchClass touchL58;            // ältere Panels zum T5 V2.3: L58 (0x5A)
+enum { KEIN_TOUCH, GT911, L58 } touchTyp = KEIN_TOUCH;
 bool gedrueckt = false;          // Finger liegt auf (nur das erste Berühren zählt)
-unsigned long letzterTouchCheck = 0;
+unsigned long letzterTouchCheck = 0, letzteBeruehrung = 0;
 
 String etag;                     // ETag des zuletzt gezeigten Bildes
 String touchUrl;                 // aus BILD_URL: ".../kurzname.bin?token=…" -> ".../kurzname/touch?token=…"
@@ -312,19 +315,27 @@ void touchStarten() {
   pinMode(TOUCH_INT, OUTPUT);
   digitalWrite(TOUCH_INT, HIGH);
   delay(10);
-  // Die Adresse hängt vom Startzustand ab: 0x14 oder 0x5D
+  // GT911: Adresse hängt vom Startzustand ab (0x14 oder 0x5D); L58 (älteres Panel): 0x5A
   uint8_t adresse = 0;
-  Wire.beginTransmission(0x14);
-  if (Wire.endTransmission() == 0) adresse = 0x14;
-  Wire.beginTransmission(0x5D);
-  if (Wire.endTransmission() == 0) adresse = 0x5D;
-  if (adresse == 0) { meldung("Touch FEHLER: GT911 nicht gefunden"); return; }
+  const uint8_t kandidaten[] = {0x14, 0x5D, 0x5A};
+  for (uint8_t a : kandidaten) {
+    Wire.beginTransmission(a);
+    if (Wire.endTransmission() == 0) { adresse = a; break; }
+  }
+  if (adresse == 0) { meldung("Touch FEHLER: kein Touch-Chip an I2C (SDA " + String(BOARD_SDA) + ", SCL " + String(BOARD_SCL) + ")"); return; }
+  if (adresse == 0x5A) {
+    pinMode(TOUCH_INT, INPUT_PULLUP);
+    if (!touchL58.begin(Wire, adresse)) { meldung("Touch FEHLER: L58 startet nicht"); return; }
+    touchTyp = L58;
+    meldung("Touch ok (L58 0x5a)");
+    return;
+  }
   touch.setPins(-1, TOUCH_INT);
   if (!touch.begin(Wire, adresse, BOARD_SDA, BOARD_SCL)) { meldung("Touch FEHLER: GT911 startet nicht"); return; }
   touch.setMaxCoordinates(BREITE, HOEHE);
   touch.setSwapXY(true);
   touch.setMirrorXY(TOUCH_SPIEGELN_X, TOUCH_SPIEGELN_Y);
-  touchOk = true;
+  touchTyp = GT911;
   meldung("Touch ok (GT911 0x" + String(adresse, HEX) + ")");
 }
 
@@ -366,15 +377,40 @@ void angetippt(int x, int y) {
   if (nachholenUm == 0) nachholenUm = 1;
 }
 
+// Liefert true, wenn gerade ein Finger aufliegt, mit Display-Koordinaten in x/y
+bool touchLesen(int& x, int& y) {
+  if (touchTyp == GT911) {
+    int16_t tx[1], ty[1];
+    if (touch.getPoint(tx, ty, 1) == 0) return false;
+    x = tx[0]; y = ty[0];
+    return true;
+  }
+  if (touchTyp == L58) {
+    if (!digitalRead(TOUCH_INT) || !touchL58.scanPoint()) return false;
+    uint16_t tx, ty;
+    touchL58.getPoint(tx, ty, 0);
+    x = tx; y = HOEHE - ty;               // L58 zählt y von unten (wie im LilyGO-Beispiel)
+    if (TOUCH_SPIEGELN_X) x = BREITE - 1 - x;
+    if (!TOUCH_SPIEGELN_Y) y = HOEHE - 1 - y;
+    return true;
+  }
+  return false;
+}
+
 void touchPruefen() {
-  if (!touchOk || millis() - letzterTouchCheck < 50) return;
+  if (touchTyp == KEIN_TOUCH || millis() - letzterTouchCheck < 50) return;
   letzterTouchCheck = millis();
-  int16_t x[1], y[1];
-  uint8_t n = touch.getPoint(x, y, 1);
-  if (n == 0) { gedrueckt = false; return; }
+  int x, y;
+  if (!touchLesen(x, y)) {
+    // erst nach 300 ms ohne Berührung gilt der Finger als abgehoben (L58 meldet nicht jedes Mal)
+    if (millis() - letzteBeruehrung > 300) gedrueckt = false;
+    return;
+  }
+  letzteBeruehrung = millis();
   if (gedrueckt) return;               // Finger liegt noch auf: nicht wiederholen
   gedrueckt = true;
-  angetippt(x[0], y[0]);
+  angetippt(x, y);
+  letzteBeruehrung = millis();         // Zeit fürs Senden und Zeichnen nicht als Loslassen werten
 }
 
 // -------------------------------------------------------------------------------------------
