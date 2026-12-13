@@ -22,6 +22,11 @@ So funktioniert es:
 - Startmeldungen (WLAN, Touch, MQTT, Bildabruf) stehen auf dem Display, bis das erste Bild da ist. Fehler im
   Klartext, z.B. „Bild: HTTP 403, Token falsch“ oder „Bild: falsche Groesse 400x300, noetig 960x540“.
 - Läuft dauerhaft (kein Deep Sleep), also am besten mit USB-Netzteil betreiben.
+- OTA-Update über WLAN: Nach dem ersten Hochladen per USB erscheint das Board in der Arduino-IDE unter
+  Werkzeuge → Port als Netzwerkport `m3dash-epd-t5-<Chip-ID>` (Passwort aus `cy_ota_cfg.h`). Während des
+  Updates zeigt das Display „OTA-Update“, den Gerätenamen und einen Balken, der alle `OTA_SCHRITT_PROZENT`
+  (Standard 10 %) ein Stück wächst, am Ende „fertig, Neustart …“. Bei einem Fehler (z.B. „FEHLER: Passwort
+  falsch“) bleibt das alte Programm aktiv, nach 15 Sekunden kommt wieder das Dashboard.
 
 ## Einrichten
 
@@ -36,7 +41,7 @@ Siehe Schritt-für-Schritt-Anleitung im PR bzw. kurz:
    | Board | ESP32S3 Dev Module | ESP32 Wrover Module |
    | PSRAM | **OPI PSRAM** | **Enabled** |
    | Flash Size | 16MB (128Mb) | 16MB (128Mb) |
-   | Partition Scheme | 16M Flash (3MB APP/9.9MB FATFS) | Huge APP (3MB No OTA) |
+   | Partition Scheme | 16M Flash (3MB APP/9.9MB FATFS) | **Minimal SPIFFS (1.9MB APP with OTA/190KB SPIFFS)** |
    | USB CDC On Boot | Enabled | – |
    | USB Mode | Hardware CDC and JTAG | – |
 
@@ -44,13 +49,19 @@ Siehe Schritt-für-Schritt-Anleitung im PR bzw. kurz:
    - WLAN: `cy_wifi_cfg.h` mit `wifi_ssid` und `wifi_pass`.
    - MQTT: `cy_mqtt3_cfg.h` mit `#define mqtt_server "…"`, `mqtt_user` und `mqtt_pass` (nicht nötig mit
      `#define MQTT_AKTIV 0`).
+   - OTA: `cy_ota_cfg.h` mit `const char* ota_pass = "…";` (nicht nötig mit `#define OTA_AKTIV 0`).
    - `m3dash_epd_t5_cfg.h.example` nach `m3dash_epd_t5_cfg.h` kopieren und `BILD_URL` eintragen.
 
-   `cy_wifi_cfg.h` und `cy_mqtt3_cfg.h` können im Sketch-Ordner oder unter `~/Arduino/libraries` liegen.
+   `cy_wifi_cfg.h`, `cy_mqtt3_cfg.h` und `cy_ota_cfg.h` können im Sketch-Ordner oder unter `~/Arduino/libraries` liegen.
 4. In m3dash ein Dashboard mit Block `"epaper"` anlegen: `"width": 960, "height": 540`, ein `token` und
    `"touch": true` (sonst lehnt m3dash das Schalten vom Display ab). Vorlage: `examples/epaper-t5-touch.json`
    in m3dash. Hochkant: `"width": 540, "height": 960, "rotate": 90` (oder 270), der Touch rechnet mit.
-5. Hochladen. Die Startmeldung „Touch ok (GT911 …)“ bzw. „Touch ok (L58 …)“ zeigt, welcher Touch-Chip erkannt wurde. Trifft das Antippen gespiegelt, `TOUCH_SPIEGELN_X` bzw. `TOUCH_SPIEGELN_Y` in der Config umdrehen.
+5. Das erste Mal per USB hochladen (das Partition Scheme mit OTA kommt nur so aufs Board). Die Startmeldung „Touch ok (GT911 …)“ bzw. „Touch ok (L58 …)“ zeigt, welcher Touch-Chip erkannt wurde. Trifft das Antippen gespiegelt, `TOUCH_SPIEGELN_X` bzw. `TOUCH_SPIEGELN_Y` in der Config umdrehen.
+
+6. Ab dann ohne Kabel: Werkzeuge → Port → unter „Network ports“ `m3dash-epd-t5-<Chip-ID>` wählen und
+   hochladen, die IDE fragt einmal nach dem OTA-Passwort. „Huge APP“ hat keinen Platz für OTA; der Sketch
+   (ca. 1,1 MB) passt in „Minimal SPIFFS“. Erscheint der Port nicht, muss der PC im selben Netz sein (mDNS, unter
+   Ubuntu `avahi-daemon`); eine aktive Firewall (`ufw`) muss eingehende Verbindungen vom Board zulassen.
 
 Der Ordner muss beim Öffnen in der Arduino-IDE `m3dash_epd_t5` heißen (wie die `.ino`-Datei), das passt beim
 Klonen dieses Repositorys automatisch.
