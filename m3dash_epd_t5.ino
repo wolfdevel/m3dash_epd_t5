@@ -13,18 +13,24 @@
     <topic> ist die Client-ID "m3dash_epd_t5-<Chip-ID>", außer MQTT_TOPIC ist gesetzt.
   - Läuft dauerhaft (kein Deep Sleep), WLAN und MQTT verbinden sich bei Abbruch neu.
   - Beim Einschalten stehen die Startmeldungen auf dem Display, bis das erste Bild da ist.
+  - OTA-Update über WLAN (Arduino-IDE: Werkzeuge -> Port -> Netzwerkport "m3dash-epd-t5-<Chip-ID>").
+    Passwort aus cy_ota_cfg.h. Während des Updates zeigt das Display "OTA-Update" und einen Fortschrittsbalken,
+    der alle OTA_SCHRITT_PROZENT ein Stück wächst, am Ende "fertig" bzw. den Fehler.
+    Dafür braucht es ein Partition Scheme MIT OTA (siehe unten), "Huge APP" hat keinen Platz dafür.
 
   Arduino-IDE:
     Boardpaket "esp32" von Espressif in Version 2.0.x (empfohlen 2.0.17; 3.x geht mit LilyGo-EPD47 nicht)
     Bibliotheken: "LilyGo EPD47" (mit "Install all": SensorLib, Button2, ArduinoJson), "PubSubClient"
     T5 4,7" S3: Board "ESP32S3 Dev Module", PSRAM "OPI PSRAM", Flash Size "16MB", USB CDC On Boot "Enabled",
                 Partition Scheme "16M Flash (3MB APP/9.9MB FATFS)"
-    T5 4,7" (ESP32, V2.3): Board "ESP32 Wrover Module", PSRAM "Enabled", Partition Scheme "Huge APP"
+    T5 4,7" (ESP32, V2.3): Board "ESP32 Wrover Module", PSRAM "Enabled",
+                Partition Scheme "Minimal SPIFFS (1.9MB APP with OTA/190KB SPIFFS)"
   Touch: GT911 (neuere Panels) und L58 (ältere Panels zum V2.3) werden automatisch erkannt.
 
   Eigene Dateien (nicht im Repository, siehe .gitignore):
     cy_wifi_cfg.h          wifi_ssid, wifi_pass
     cy_mqtt3_cfg.h         mqtt_server (#define), mqtt_user, mqtt_pass   (nur mit MQTT_AKTIV 1)
+    cy_ota_cfg.h           ota_pass (Passwort für OTA-Updates; nicht nötig mit OTA_AKTIV 0)
     m3dash_epd_t5_cfg.h    BILD_URL und Einstellungen, Vorlage: m3dash_epd_t5_cfg.h.example
 */
 #ifndef BOARD_HAS_PSRAM
@@ -84,6 +90,18 @@
 #define TOUCH_SPIEGELN_Y true         // falls Antippen oben/unten vertauscht trifft: umdrehen
 #endif
 
+#ifndef OTA_AKTIV
+#define OTA_AKTIV 1                  // 0 = ohne OTA-Update (dann ist cy_ota_cfg.h nicht nötig)
+#endif
+#ifndef OTA_SCHRITT_PROZENT
+#define OTA_SCHRITT_PROZENT 10       // Fortschrittsbalken am Display alle x Prozent verlängern
+#endif
+
+#if OTA_AKTIV
+#include <ArduinoOTA.h>
+#include "cy_ota_cfg.h"              // const char* ota_pass = "...";
+#endif
+
 #if MQTT_AKTIV
 #include <PubSubClient.h>
 #include "cy_mqtt3_cfg.h"
@@ -112,6 +130,8 @@ unsigned long nachholenUm = 0;          // geplanter Abruf nach dem Antippen (mi
 bool ersterDurchlauf = true;
 String clientId;                 // "m3dash_epd_t5-<Chip-ID>"
 String basisTopic;
+String hostname;                 // "m3dash-epd-t5-<Chip-ID>" (Netzwerkport in der Arduino-IDE)
+unsigned long bildErzwingenUm = 0;      // nach einem OTA-Fehler das Dashboard wieder zeigen (millis), 0 = nein
 
 void mqttSchleife() {
 #if MQTT_AKTIV
@@ -238,17 +258,26 @@ void allesZeichnen() {
 // Rückmeldung beim Antippen: die Taste schwarz machen. Teil-Aktualisierungen (epd_clear_area) hinterlassen auf
 // dem ED047 Flecken in den Spalten darüber, daher wird das ganze Bild geschickt: überall weiß (= keine
 // Änderung, das Panel zeichnet nur dunkler), nur in der Taste schwarz. Danach kommt ohnehin ein voller Neuaufbau.
-void tasteMarkieren(int x, int y, int w, int h) {
+// Rechteck im Puffer "markierung" schwarz machen (vorher memset(markierung, 0xFF, ...) = alles weiß)
+void markierungRechteck(int x, int y, int w, int h) {
   int x1 = max(0, x), y1 = max(0, y), x2 = min(BREITE, x + w), y2 = min(HOEHE, y + h);
-  if (x2 <= x1 || y2 <= y1) return;
-  memset(markierung, 0xFF, PUFFER_BYTES);
   for (int yy = y1; yy < y2; yy++) {
     uint8_t* z = markierung + yy * (BREITE / 2);
     for (int xx = x1; xx < x2; xx++) z[xx / 2] &= (xx & 1) ? 0x0F : 0xF0;  // Pixel auf 0 = schwarz
   }
+}
+
+void markierungZeigen() {
   epd_poweron();
   epd_draw_grayscale_image(epd_full_screen(), markierung);
   epd_poweroff();
+}
+
+void tasteMarkieren(int x, int y, int w, int h) {
+  if (w <= 0 || h <= 0) return;
+  memset(markierung, 0xFF, PUFFER_BYTES);
+  markierungRechteck(x, y, w, h);
+  markierungZeigen();
 }
 
 void displayAuffrischen() {
@@ -263,6 +292,100 @@ void displayAuffrischen() {
   epd_clear();
   epd_poweroff();
   displayGeloescht = false;
+}
+
+// --- OTA-Update ----------------------------------------------------------------------------
+#if OTA_AKTIV
+// Das Panel zeichnet ohne Löschen nur dunkler. Daher: beim Start einmal löschen, Überschrift und leeren
+// Balken zeichnen, danach je Schritt nur das neue Stück des Balkens schwarz dazu (wie die Tasten-Rückmeldung).
+const int OTA_BX = 80, OTA_BY = 260, OTA_BB = 800, OTA_BH = 60;   // Fortschrittsbalken
+bool otaGestartet = false;       // ArduinoOTA.begin() erst, wenn das WLAN steht
+bool otaBildschirm = false;      // OTA-Bildschirm ist aufgebaut
+int otaSchritt = 0;              // bisher gezeichneter Fortschritt (in OTA_SCHRITT_PROZENT)
+
+void otaText(int x, int y, const String& text) {
+  int32_t cx = x, cy = y;
+  epd_poweron();
+  writeln((GFXfont*)&FiraSans, text.c_str(), &cx, &cy, NULL);  // NULL = direkt aufs Display
+  epd_poweroff();
+}
+
+void otaBildschirmAufbauen() {
+  epd_poweron();
+  epd_clear();
+  epd_poweroff();
+  otaText(OTA_BX, 120, "OTA-Update  " + hostname);
+  otaText(OTA_BX, 200, "wird geladen ...");
+  memset(markierung, 0xFF, PUFFER_BYTES);      // Rahmen des Balkens, 4 px dick
+  markierungRechteck(OTA_BX, OTA_BY, OTA_BB, 4);
+  markierungRechteck(OTA_BX, OTA_BY + OTA_BH - 4, OTA_BB, 4);
+  markierungRechteck(OTA_BX, OTA_BY, 4, OTA_BH);
+  markierungRechteck(OTA_BX + OTA_BB - 4, OTA_BY, 4, OTA_BH);
+  markierungZeigen();
+  otaText(OTA_BX, OTA_BY + OTA_BH + 50, "0 %");
+  otaText(OTA_BX + OTA_BB - 110, OTA_BY + OTA_BH + 50, "100 %");
+  otaBildschirm = true;
+  otaSchritt = 0;
+}
+
+void otaBalken(int prozent) {    // Balken bis prozent füllen (nur das neue Stück)
+  int innen = OTA_BB - 16;
+  int von = innen * otaSchritt * OTA_SCHRITT_PROZENT / 100;
+  int bis = innen * constrain(prozent, 0, 100) / 100;
+  if (bis <= von) return;
+  memset(markierung, 0xFF, PUFFER_BYTES);
+  markierungRechteck(OTA_BX + 8 + von, OTA_BY + 8, bis - von, OTA_BH - 16);
+  markierungZeigen();
+}
+
+void otaStarten() {
+  if (otaGestartet) return;
+  ArduinoOTA.setHostname(hostname.c_str());
+  ArduinoOTA.setPassword(ota_pass);
+  ArduinoOTA.onStart([]() {
+    Serial.println("OTA-Update startet");
+    otaBildschirmAufbauen();
+  });
+  ArduinoOTA.onProgress([](unsigned int fertig, unsigned int gesamt) {
+    int prozent = gesamt ? (int)(fertig * 100ULL / gesamt) : 0;
+    int schritt = prozent / OTA_SCHRITT_PROZENT;
+    if (schritt <= otaSchritt || prozent >= 100) return;   // 100 % zeigt onEnd
+    Serial.printf("OTA %d %%\n", prozent);
+    otaBalken(schritt * OTA_SCHRITT_PROZENT);
+    otaSchritt = schritt;
+  });
+  ArduinoOTA.onEnd([]() {
+    Serial.println("OTA-Update fertig, Neustart");
+    otaBalken(100);
+    otaText(OTA_BX, OTA_BY + OTA_BH + 120, "fertig, Neustart ...");
+  });
+  ArduinoOTA.onError([](ota_error_t fehler) {
+    const char* text = "unbekannter Fehler";
+    switch (fehler) {
+      case OTA_AUTH_ERROR:    text = "Passwort falsch"; break;
+      case OTA_BEGIN_ERROR:   text = "kein Platz (Partition Scheme mit OTA?)"; break;
+      case OTA_CONNECT_ERROR: text = "Verbindung fehlgeschlagen"; break;
+      case OTA_RECEIVE_ERROR: text = "Empfang abgebrochen"; break;
+      case OTA_END_ERROR:     text = "Abschluss fehlgeschlagen"; break;
+      default: break;
+    }
+    Serial.printf("OTA FEHLER %u: %s\n", fehler, text);
+    if (!otaBildschirm) otaBildschirmAufbauen();   // z.B. Passwort falsch: kam vor onStart
+    otaText(OTA_BX, OTA_BY + OTA_BH + 120, String("FEHLER: ") + text);
+    otaText(OTA_BX, OTA_BY + OTA_BH + 170, "altes Programm laeuft weiter");
+    bildErzwingenUm = millis() + 15000;   // Fehler 15 s stehen lassen, dann wieder das Dashboard
+    if (bildErzwingenUm == 0) bildErzwingenUm = 1;
+  });
+  ArduinoOTA.begin();
+  otaGestartet = true;
+  meldung("OTA bereit: " + hostname);
+}
+#endif
+
+void otaHandle() {
+#if OTA_AKTIV
+  if (otaGestartet) ArduinoOTA.handle();
+#endif
 }
 
 // --- Bild vom m3dash -----------------------------------------------------------------------
@@ -381,7 +504,7 @@ void angetippt(int x, int y) {
 
   // Rückmeldung abwarten (Schalter melden ihren neuen Zustand per MQTT), dann Bild neu holen
   unsigned long bis = millis() + warten;
-  while ((long)(bis - millis()) > 0) { mqttSchleife(); delay(20); }
+  while ((long)(bis - millis()) > 0) { mqttSchleife(); otaHandle(); delay(20); }
   if (!bildHolen()) allesZeichnen();   // Bild unverändert (z.B. Rollo-Taste): altes Bild ohne Markierung zeigen
   letztesBild = millis();
   nachholenUm = millis() + NACHHOLEN_SEKUNDEN * 1000UL;   // falls die Rückmeldung länger dauert
@@ -445,6 +568,11 @@ void setup() {
   snprintf(id, sizeof(id), "%02x%02x%02x", (unsigned)((mac >> 24) & 0xFF), (unsigned)((mac >> 32) & 0xFF),
            (unsigned)((mac >> 40) & 0xFF));
   clientId = String("m3dash_epd_t5-") + id;
+#ifdef OTA_HOSTNAME
+  hostname = OTA_HOSTNAME;
+#else
+  hostname = String("m3dash-epd-t5-") + id;   // Bindestriche: "_" ist im Hostnamen nicht erlaubt
+#endif
 #ifdef MQTT_TOPIC
   basisTopic = MQTT_TOPIC;
 #else
@@ -459,6 +587,7 @@ void setup() {
 
   touchStarten();
 
+  WiFi.setHostname(hostname.c_str());   // so heißt er auch im Router (vor WiFi.mode setzen)
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
 #if MQTT_AKTIV
@@ -470,11 +599,25 @@ void setup() {
 
 void loop() {
   if (!wlanVerbinden()) { delay(5000); return; }
+#if OTA_AKTIV
+  otaStarten();
+#endif
+  otaHandle();
   mqttVerbinden();
   mqttSchleife();
   touchPruefen();
+  otaHandle();
 
   unsigned long jetzt = millis();
+  // nach einem OTA-Fehler: Dashboard bzw. Startmeldungen wieder zeichnen
+  if (bildErzwingenUm && (long)(jetzt - bildErzwingenUm) >= 0) {
+    bildErzwingenUm = 0;
+#if OTA_AKTIV
+    otaBildschirm = false;
+#endif
+    if (startPhase) displayGeloescht = false;          // nächste Meldung beginnt auf leerer Seite
+    else { etag = ""; ersterDurchlauf = true; }        // ohne ETag schickt m3dash das Bild sicher neu
+  }
   if (ersterDurchlauf || jetzt - letzterSensor >= SENSOR_SEKUNDEN * 1000UL) {
     letzterSensor = jetzt;
     sensorSenden();

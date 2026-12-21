@@ -19,3 +19,6 @@ const char* BILD_URL = "http://SERVER:PORT/epaper/KURZNAME.bin?token=DEIN-TOKEN"
 // #define TOUCH_SPIEGELN_Y false      // Antippen trifft oben/unten vertauscht (true)
 // #define NTP_SERVER   "pool.ntp.org"               // Zeitserver für "Time" im JSON
 // #define ZEITZONE     "CET-1CEST,M3.5.0,M10.5.0/3" // POSIX-Zeitzone (Europe/Vienna)
+// #define OTA_AKTIV 0                 // ohne OTA-Update, dann braucht es cy_ota_cfg.h nicht (1)
+// #define OTA_HOSTNAME "epd-t5-wz"    // Name des Netzwerkports (Standard: "m3dash-epd-t5-<Chip-ID>")
+// #define OTA_SCHRITT_PROZENT 10      // Fortschrittsbalken am Display alle x Prozent verlängern (10)
